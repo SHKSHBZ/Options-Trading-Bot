@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "options-trading-bot"
+version = "0.2.0"
+description = "Indian-market options trading platform (NIFTY/BANKNIFTY/FINNIFTY) with backtest, paper, and live execution via Upstox."
+requires-python = ">=3.12"
+readme = "README.md"
+license = {file = "LICENSE"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+branch = true
+source = ["."]
+omit = ["tests/*", "visualizations.py"]
+
+[tool.coverage.report]
+fail_under = 70
+show_missing = true

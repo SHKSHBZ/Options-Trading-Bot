@@ -1,149 +1,168 @@
 import argparse
 import asyncio
 import logging
-import yaml
+import os
 import sys
-from getpass import getpass
 
-from backtrader.cerebro import Cerebro
-from backtrader.feeds import PandasData
+import backtrader as bt
+import yaml
 
-from strategy_engine import (
-    StraddleStrategy,
-    IronCondorStrategy,
-    RSIMomentumStrategy,
-)
-from visualizations import generate_backtest_report
-from execution_engine import KitePaperTrader, KiteLiveTrader
 from data_fetcher import load_historical_data
+from execution_engine import UpstoxLiveTrader, UpstoxPaperTrader
+from options_chain import SyntheticChainBuilder
+from strategy_engine import IronCondorStrategy, RSIMomentumStrategy, StraddleStrategy
+from visualizations import generate_backtest_report
 
-# --- Logging Setup ---
+
+STRATEGY_MAP = {
+    "straddle": StraddleStrategy,
+    "iron_condor": IronCondorStrategy,
+    "rsi_momentum": RSIMomentumStrategy,
+}
+
+
 def setup_logging(config):
-    """Configures the logging for the application."""
-    log_config = config.get('logging', {})
+    log_config = config.get("logging", {})
+    level_name = log_config.get("level", "INFO")
     logging.basicConfig(
-        level=log_config.get('level', 'INFO'),
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        level=getattr(logging, level_name.upper(), logging.INFO),
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         handlers=[
-            logging.FileHandler(log_config.get('file', 'trading_platform.log')),
-            logging.StreamHandler(sys.stdout)
-        ]
+            logging.FileHandler(log_config.get("file", "trading_platform.log")),
+            logging.StreamHandler(sys.stdout),
+        ],
     )
 
-# --- Main Application Logic ---
-def run_backtest(config, args):
-    """Runs the backtesting mode."""
-    logging.info("--- Starting Backtesting Mode ---")
-    
-    # 1. Initialize backtrader engine
-    cerebro = Cerebro()
+
+def _build_cerebro(config, args):
+    from broker.charges import IndianOptionsCharges, OptionsCommInfo
+
+    cerebro = bt.Cerebro()
     cerebro.broker.setcash(args.capital)
-    cerebro.broker.setcommission(commission=config['backtesting']['commission_per_trade'])
-    
-    # 2. Load Data
-    data_df = load_historical_data(config['backtesting']['historical_data_path'])
-    data_feed = PandasData(dataname=data_df)
-    cerebro.adddata(data_feed)
-    
-    # 3. Add Strategy
-    strategy_map = {
-        "straddle": StraddleStrategy,
-        "iron_condor": IronCondorStrategy,
-        "rsi_momentum": RSIMomentumStrategy,
-    }
-    if args.strategy not in strategy_map:
+
+    charges = IndianOptionsCharges.from_model_name(config["backtesting"]["charges_model"])
+    cerebro.broker.addcommissioninfo(OptionsCommInfo(charges=charges))
+
+    underlying_df = load_historical_data(config["backtesting"]["historical_data_path"])
+    underlying_feed = bt.feeds.PandasData(dataname=underlying_df)
+    cerebro.adddata(underlying_feed, name="underlying")
+
+    symbol_cfg = config["symbols"][args.symbol]
+    chain = SyntheticChainBuilder(
+        underlying=underlying_df,
+        symbol=args.symbol,
+        strike_step=symbol_cfg["strike_step"],
+        lot_size=symbol_cfg["lot_size"],
+        risk_free_rate=config["backtesting"].get("risk_free_rate", 0.07),
+    )
+    for feed in chain.iter_feeds():
+        cerebro.adddata(feed, name=feed._name)
+
+    StrategyClass = STRATEGY_MAP[args.strategy]
+    cerebro.addstrategy(
+        StrategyClass,
+        symbol_config=symbol_cfg,
+        risk_config=config["risk"],
+        chain=chain,
+        slippage_percent=config["backtesting"].get("slippage_percent", 0.05),
+    )
+
+    cerebro.addanalyzer(bt.analyzers.SharpeRatio, _name="sharpe_ratio")
+    cerebro.addanalyzer(bt.analyzers.DrawDown, _name="drawdown")
+    cerebro.addanalyzer(bt.analyzers.TradeAnalyzer, _name="trade_analyzer")
+    cerebro.addobserver(bt.observers.Value)
+    return cerebro
+
+
+def run_backtest(config, args):
+    logging.info("--- Starting Backtesting Mode ---")
+    if args.strategy not in STRATEGY_MAP:
         raise ValueError(f"Strategy '{args.strategy}' not found.")
-        
-    cerebro.addstrategy(strategy_map[args.strategy])
 
-    # 4. Add Analyzers
-    cerebro.addanalyzer(backtrader.analyzers.SharpeRatio, _name='sharpe_ratio')
-    cerebro.addanalyzer(backtrader.analyzers.DrawDown, _name='drawdown')
-    cerebro.addanalyzer(backtrader.analyzers.TradeAnalyzer, _name='trade_analyzer')
-
-    # 5. Run the backtest
-    logging.info("Running backtest... This may take a while.")
-    initial_portfolio_value = cerebro.broker.getvalue()
+    cerebro = _build_cerebro(config, args)
+    initial_value = cerebro.broker.getvalue()
     results = cerebro.run()
-    final_portfolio_value = cerebro.broker.getvalue()
+    final_value = cerebro.broker.getvalue()
 
-    # 6. Generate Report
-    logging.info("Backtest complete. Generating report...")
     strat = results[0]
     trade_analysis = strat.analyzers.trade_analyzer.get_analysis()
-    
-    performance_metrics = {
-        "initial_capital": initial_portfolio_value,
-        "final_capital": final_portfolio_value,
-        "total_return_pct": ((final_portfolio_value - initial_portfolio_value) / initial_portfolio_value) * 100,
-        "sharpe_ratio": strat.analyzers.sharpe_ratio.get_analysis().get('sharperatio', 0),
+    total_trades = trade_analysis.get("total", {}).get("total", 0) or 0
+    won_trades = trade_analysis.get("won", {}).get("total", 0) or 0
+
+    metrics = {
+        "initial_capital": initial_value,
+        "final_capital": final_value,
+        "total_return_pct": ((final_value - initial_value) / initial_value) * 100 if initial_value else 0.0,
+        "sharpe_ratio": strat.analyzers.sharpe_ratio.get_analysis().get("sharperatio") or 0.0,
         "max_drawdown_pct": strat.analyzers.drawdown.get_analysis().max.drawdown,
-        "total_trades": trade_analysis.total.total,
-        "win_rate_pct": (trade_analysis.won.total / trade_analysis.total.total) * 100 if trade_analysis.total.total > 0 else 0,
+        "total_trades": total_trades,
+        "win_rate_pct": (won_trades / total_trades * 100) if total_trades else 0.0,
     }
 
     print("\n--- Backtest Performance Metrics ---")
-    for key, value in performance_metrics.items():
-        print(f"{key.replace('_', ' ').title()}: {value:.2f}")
+    for k, v in metrics.items():
+        print(f"{k.replace('_', ' ').title()}: {v:.2f}")
 
-    generate_backtest_report(cerebro, performance_metrics, 'backtest_report.html')
+    generate_backtest_report(cerebro, metrics, "backtest_report.html")
     logging.info("Report saved to backtest_report.html")
+    return metrics
+
 
 async def run_paper_trading(config, args):
-    """Runs the paper trading mode."""
-    logging.info("--- Starting Paper Trading Mode ---")
-    trader = KitePaperTrader(config, args.strategy, args.symbol, dry_run=args.dry_run)
+    logging.info("--- Starting Paper Trading Mode (Upstox) ---")
+    trader = UpstoxPaperTrader(config, args.strategy, args.symbol, dry_run=True)
     await trader.start()
+
 
 async def run_live_trading(config, args):
-    """Runs the live trading mode."""
     logging.warning("--- LIVE TRADING MODE ACTIVATED ---")
-    logging.warning("This mode will execute REAL trades with REAL money.")
-    
     if args.dry_run:
-        logging.info("Dry-run mode is enabled. No real orders will be placed.")
+        logging.info("Dry-run enabled. No real orders will be placed.")
     else:
-        confirm = input("Are you sure you want to proceed with live trading? (yes/no): ")
-        if confirm.lower() != 'yes':
-            logging.info("Live trading aborted by user.")
+        if sys.stdin.isatty():
+            confirm = input("Proceed with live trading? (yes/no): ")
+            if confirm.lower() != "yes":
+                logging.info("Live trading aborted by user.")
+                return
+        else:
+            logging.error("Live trading requires an interactive TTY for confirmation.")
             return
-            
-    trader = KiteLiveTrader(config, args.strategy, args.symbol, dry_run=args.dry_run)
+    trader = UpstoxLiveTrader(config, args.strategy, args.symbol, dry_run=args.dry_run)
     await trader.start()
 
 
-# --- CLI Parser ---
+def _load_config(path="config.yaml"):
+    try:
+        with open(path) as f:
+            return yaml.safe_load(f)
+    except FileNotFoundError:
+        print(f"config.yaml not found at {path}. Please create it based on the README.", file=sys.stderr)
+        return None
+
+
 def main():
-    parser = argparse.ArgumentParser(description="High-Performance Options Trading Platform")
-    parser.add_argument('--mode', type=str, required=True, choices=['backtest', 'paper', 'live'],
-                        help="The mode to run the platform in.")
-    parser.add_argument('--strategy', type=str, required=True,
-                        help="The name of the strategy to execute (e.g., 'straddle').")
-    parser.add_argument('--symbol', type=str, default='NIFTY',
-                        help="The underlying symbol to trade (e.g., 'NIFTY').")
-    parser.add_argument('--capital', type=float, default=100000.0,
-                        help="Initial capital for backtesting.")
-    parser.add_argument('--dry-run', action='store_true',
-                        help="For paper/live modes, log trades without executing them.")
-    
+    parser = argparse.ArgumentParser(description="Options trading platform")
+    parser.add_argument("--mode", required=True, choices=["backtest", "paper", "live"])
+    parser.add_argument("--strategy", required=True, choices=list(STRATEGY_MAP))
+    parser.add_argument("--symbol", default="NIFTY")
+    parser.add_argument("--capital", type=float, default=100000.0)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--config", default=os.environ.get("TRADING_CONFIG", "config.yaml"))
     args = parser.parse_args()
 
-    # Load configuration
-    try:
-        with open('config.yaml', 'r') as f:
-            config = yaml.safe_load(f)
-    except FileNotFoundError:
-        logging.error("config.yaml not found. Please create it based on the README.")
-        return
+    config = _load_config(args.config)
+    if config is None:
+        sys.exit(1)
 
     setup_logging(config)
-    
-    if args.mode == 'backtest':
+
+    if args.mode == "backtest":
         run_backtest(config, args)
-    elif args.mode == 'paper':
+    elif args.mode == "paper":
         asyncio.run(run_paper_trading(config, args))
-    elif args.mode == 'live':
+    elif args.mode == "live":
         asyncio.run(run_live_trading(config, args))
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

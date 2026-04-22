@@ -1,48 +1,53 @@
-# Platform Configuration for Options Trading Bot
+# Options-Trading-Bot configuration
+#
+# Secrets (API key, API secret, access token) are NEVER stored in this file.
+# They must be provided via environment variables:
+#   UPSTOX_API_KEY, UPSTOX_API_SECRET, UPSTOX_ACCESS_TOKEN, UPSTOX_REDIRECT_URI
+# The application aborts at startup if these are missing in paper/live modes.
 
-# Zerodha Kite API Credentials
-# WARNING: For production, use a secure secret management system.
-# The access_token needs to be generated daily.
 api:
-  api_key: "YOUR_API_KEY"
-  api_secret: "YOUR_API_SECRET_BASE64_ENCODED" # Use base64 for simple encoding
-  access_token: "YOUR_ACCESS_TOKEN"
+  provider: upstox
+  upstox:
+    base_url: "https://api.upstox.com/v2"
 
-# Trading Parameters
 trading:
   default_symbol: "NIFTY"
-  default_capital: 100000.0 # Starting capital in INR
-  timeframe: "1minute" # Supported: 1minute, 5minute, 1day
+  default_capital: 100000.0
+  timeframe: "1minute"        # 1minute | 5minute | 1day
 
-# Symbol-Specific Details (NSE)
+# NOTE: lot_size values change periodically per SEBI/exchange notifications.
+# Verify against the current NSE F&O circular before live trading.
 symbols:
   NIFTY:
-    lot_size: 25
+    lot_size: 75
     instrument_prefix: "NIFTY"
     exchange: "NFO"
+    strike_step: 50
   BANKNIFTY:
-    lot_size: 15
+    lot_size: 30
     instrument_prefix: "BANKNIFTY"
     exchange: "NFO"
+    strike_step: 100
   FINNIFTY:
-    lot_size: 40
+    lot_size: 65
     instrument_prefix: "FINNIFTY"
     exchange: "NFO"
+    strike_step: 50
 
-# Backtesting Engine Settings
 backtesting:
   historical_data_path: "nifty_options_data.csv"
-  slippage_percent: 0.05 # 0.05% slippage on trades
-  commission_per_trade: 20.0 # Flat brokerage per trade (e.g., Zerodha)
+  slippage_percent: 0.05            # % of option premium
+  charges_model: "upstox_options_v1"
+  risk_free_rate: 0.07              # used for BSM pricing of synthetic chain
+  session_start: "09:15"
+  session_end: "15:30"
 
-# Risk Management Parameters
 risk:
-  max_portfolio_drawdown_percent: 10.0 # Max portfolio loss before halting trades
-  max_trade_risk_percent: 2.0 # Max percentage of capital to risk on a single trade
-  var_confidence_level: 0.95 # 95% VaR confidence level
-  circuit_breaker_threshold_percent: 5.0 # Halt trading if underlying moves >5% in a short period
+  max_portfolio_drawdown_percent: 10.0
+  max_trade_risk_percent: 2.0
+  var_confidence_level: 0.95
+  circuit_breaker_threshold_percent: 5.0
 
-# Logging Configuration
 logging:
-  level: "INFO" # DEBUG, INFO, WARNING, ERROR
+  level: "INFO"
   file: "trading_platform.log"

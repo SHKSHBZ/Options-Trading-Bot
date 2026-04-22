@@ -40,7 +40,7 @@ This repository contains a complete, CLI-based options trading platform tailored
 *   **Advanced Strategy Support**: Comes with pre-built templates for common options strategies (Straddle, Iron Condor) and technical indicator-based models (RSI Momentum).
 *   **Integrated Risk Management**: Features built-in controls for Value-at-Risk (VaR), maximum drawdown limits, and position sizing to enforce trading discipline.
 *   **Interactive Visualizations**: Generates rich, interactive reports using `Plotly` for detailed performance analysis, including equity curves, drawdown charts, and key metrics.
-*   **Real-Time Connectivity**: Integrates with the **Zerodha Kite API** for both paper trading (sandbox) and live trade execution via a WebSocket connection.
+*   **Real-Time Connectivity**: Integrates with the **Upstox API** (`upstox-python-sdk`) for both paper trading (local fill simulator against the live tick stream) and live trade execution.
 
 ## **Architecture Overview**
 
@@ -67,7 +67,7 @@ The platform is built using Python 3.12 and a minimal set of powerful, pre-appro
 *   **API Communication**: `requests`, `asyncio`
 *   **Visualization**: `plotly`, `matplotlib`
 *   **Configuration**: `pyyaml`
-*   **Broker API**: `kiteconnect`
+*   **Broker API**: `upstox-python-sdk`
 
 ## **Installation and Setup**
 
@@ -81,22 +81,26 @@ The platform is built using Python 3.12 and a minimal set of powerful, pre-appro
     Ensure you have Python 3.12+ installed. The platform relies on a specific set of libraries that must be present in your environment.
 
 3.  **Install Dependencies**:
-    You can install all required packages using `pip`:
+    All dependencies are pinned in `requirements.txt`:
     ```bash
-    pip install pandas numpy matplotlib plotly TA-Lib backtrader requests pyyaml kiteconnect
+    pip install -r requirements.txt
     ```
-    > **Note on TA-Lib**: The `TA-Lib` library can have a complex installation process as it depends on the underlying C library. Please follow the [official TA-Lib installation guide](https://mrjbq7.github.io/ta-lib/install.html) for your operating system **before** running the pip command.
 
 ## **Configuration**
 
 All platform settings are managed centrally in the `config.yaml` file. Before running the application, you must configure it properly:[3]
 
 1.  **API Credentials (for Paper/Live Trading)**:
-    *   Create an app on the [Zerodha Kite Connect Developer](https://kite.trade) portal to get your `api_key` and `api_secret`.
-    *   Generate a daily `access_token` using the Kite Connect API flow.
-    *   Update these values in `config.yaml`.
-
-    > **🔒 Security Best Practice**: The `config.yaml` provides a simple Base64 encoding for the API secret as a placeholder. In a production environment, **never store plain-text secrets in configuration files**. Use a secure secret management system like HashiCorp Vault, AWS Secrets Manager, or environment variables.
+    *   Create an app on the [Upstox Developer Portal](https://upstox.com/developer/) to get your `api_key` and `api_secret`.
+    *   Generate an `access_token` using Upstox's OAuth flow.
+    *   Export the credentials as environment variables — they are **never** stored in `config.yaml`:
+        ```bash
+        export UPSTOX_API_KEY=...
+        export UPSTOX_API_SECRET=...
+        export UPSTOX_ACCESS_TOKEN=...
+        export UPSTOX_REDIRECT_URI=...
+        ```
+    *   Paper and live modes will refuse to start if any required variable is missing.
 
 2.  **Trading Parameters**:
     *   Adjust symbols (`NIFTY`, `BANKNIFTY`), default capital, and other parameters to fit your trading plan.
@@ -107,13 +111,13 @@ The application is run from the command line via the `main.py` script. The two m
 
 #### **1. Generate Sample Data**
 
-For backtesting, you need historical data. The platform includes a script to generate a sample one-year, 1-minute OHLC dataset for the NIFTY index.
+For backtesting, you need an underlying-price series. The data fetcher generates an NSE-session-aligned 1-minute OHLC dataset (weekdays, 09:15–15:30 IST) via geometric Brownian motion. The `SyntheticChainBuilder` in `options_chain.py` then prices every option leg on top of this using Black-Scholes with a simple IV skew.
 
 ```bash
-python data_fetcher.py --generate-sample-data
+python data_fetcher.py --generate-sample-data --days 30 --symbol NIFTY --seed 42
 ```
 
-This command will create a file named `nifty_options_data.csv` in your project's root directory.
+This creates `nifty_options_data.csv` in the project root. For real historical chains, implement `NSEHistoricalChain` in `options_chain.py` against your chosen vendor feed (NSE bhavcopy, GDFL, Truedata).
 
 #### **2. Run a Backtest**
 

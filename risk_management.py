@@ -1,44 +1,81 @@
-import numpy as np
+"""Pre-trade and portfolio-level risk checks.
+
+Strategies call `RiskManager.pre_trade_check(order)` before placing each leg.
+The manager inspects the `Portfolio` it was constructed with and returns
+`(allow: bool, reason: str)`. When a circuit breaker or drawdown limit fires,
+the manager latches into a blocked state and stops authorizing new orders
+until `reset()` is called (intentionally manual — auto-reset hides problems).
+"""
+from __future__ import annotations
+
 import logging
+from dataclasses import dataclass
+from typing import Iterable
+
+from portfolio import Portfolio
+
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class TradeIntent:
+    instrument_name: str
+    side: str            # "buy" or "sell"
+    qty: int
+    estimated_premium: float
+    estimated_max_loss: float  # ₹ worst-case loss for this single order
+
 
 class RiskManager:
-    def __init__(self, config, portfolio):
-        self.risk_config = config['risk']
+    def __init__(self, config: dict, portfolio: Portfolio):
+        self.risk_config = config["risk"]
         self.portfolio = portfolio
+        self._blocked_reason: str | None = None
+        self._recent_underlying_returns: list[float] = []
 
-    def check_max_drawdown(self):
-        """Checks if the portfolio has exceeded its maximum drawdown limit."""
-        max_dd = self.risk_config['max_portfolio_drawdown_percent']
-        current_drawdown = self.portfolio.get_drawdown()
-        
-        if current_drawdown > max_dd:
-            logging.critical(f"CRITICAL: Max drawdown limit of {max_dd}% exceeded. Current drawdown: {current_drawdown:.2f}%. Halting all new trades.")
-            return False
-        return True
+    # ------------------------------------------------------------------
+    def record_underlying_return(self, ret_pct: float, window: int = 20):
+        self._recent_underlying_returns.append(ret_pct)
+        if len(self._recent_underlying_returns) > window:
+            self._recent_underlying_returns.pop(0)
 
-    def calculate_var(self, historical_returns, confidence_level=None):
-        """
-        Calculates Value-at-Risk (VaR) using the historical simulation method.
-        """
-        if confidence_level is None:
-            confidence_level = self.risk_config['var_confidence_level']
-            
-        if len(historical_returns) < 50:
-            logging.warning("Not enough historical data to calculate VaR accurately.")
-            return 0
-        
-        # VaR is the percentile of the historical returns
-        var = np.percentile(historical_returns, 100 * (1 - confidence_level))
-        logging.info(f"Calculated VaR at {confidence_level*100}% confidence: {var:.2f}%")
-        return abs(var)
+    def reset(self):
+        self._blocked_reason = None
 
-    def check_trade_risk(self, potential_loss):
-        """Checks if a single trade's risk exceeds the per-trade limit."""
-        max_risk_pct = self.risk_config['max_trade_risk_percent']
-        capital = self.portfolio.get_total_value()
-        max_allowed_loss = capital * (max_risk_pct / 100)
+    # ------------------------------------------------------------------
+    def pre_trade_check(self, intent: TradeIntent) -> tuple[bool, str]:
+        if self._blocked_reason:
+            return False, f"RISK_BLOCK (latched): {self._blocked_reason}"
 
-        if potential_loss > max_allowed_loss:
-            logging.warning(f"Trade rejected: Potential loss ({potential_loss:.2f}) exceeds max allowed risk per trade ({max_allowed_loss:.2f}).")
-            return False
-        return True
+        dd = self.portfolio.drawdown()
+        if dd > self.risk_config["max_portfolio_drawdown_percent"]:
+            reason = f"max drawdown breached: {dd:.2f}%"
+            self._blocked_reason = reason
+            log.critical("RISK_BLOCK: %s", reason)
+            return False, reason
+
+        capital = self.portfolio.total_value()
+        max_loss_limit = capital * (self.risk_config["max_trade_risk_percent"] / 100.0)
+        if intent.estimated_max_loss > max_loss_limit:
+            return False, (
+                f"trade max loss {intent.estimated_max_loss:.2f} exceeds per-trade cap "
+                f"{max_loss_limit:.2f}"
+            )
+
+        if self._recent_underlying_returns:
+            biggest_move = max(abs(r) for r in self._recent_underlying_returns)
+            breaker = self.risk_config.get("circuit_breaker_threshold_percent", 5.0)
+            if biggest_move > breaker:
+                reason = f"circuit breaker tripped: {biggest_move:.2f}% > {breaker}%"
+                self._blocked_reason = reason
+                log.critical("RISK_BLOCK: %s", reason)
+                return False, reason
+
+        return True, "ok"
+
+    # ------------------------------------------------------------------
+    def portfolio_var(self, confidence: float | None = None) -> float:
+        if confidence is None:
+            confidence = self.risk_config.get("var_confidence_level", 0.95)
+        return self.portfolio.var(confidence=confidence)

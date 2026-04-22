@@ -1,86 +1,87 @@
+"""Upstox paper and live execution engines.
+
+The live/paper paths share a common `StrategyRunner` loop so the same
+strategy logic runs identically in backtest, paper, and live modes.
+Secrets are sourced from environment variables — never from config.yaml.
+"""
+from __future__ import annotations
+
 import asyncio
 import logging
-import base64
-from kiteconnect import KiteConnect, KiteTicker
+import os
+from dataclasses import dataclass
+
+from broker.upstox_adapter import UpstoxAdapter
+from strategy_runner import StrategyRunner
+
+
+REQUIRED_ENV_VARS = ("UPSTOX_API_KEY", "UPSTOX_API_SECRET", "UPSTOX_ACCESS_TOKEN")
+
+
+@dataclass
+class UpstoxCredentials:
+    api_key: str
+    api_secret: str
+    access_token: str
+    redirect_uri: str | None = None
+
+    @classmethod
+    def from_env(cls) -> "UpstoxCredentials":
+        missing = [v for v in REQUIRED_ENV_VARS if not os.environ.get(v)]
+        if missing:
+            raise RuntimeError(
+                f"Missing required environment variables for Upstox: {', '.join(missing)}. "
+                "Export them before running paper or live mode."
+            )
+        return cls(
+            api_key=os.environ["UPSTOX_API_KEY"],
+            api_secret=os.environ["UPSTOX_API_SECRET"],
+            access_token=os.environ["UPSTOX_ACCESS_TOKEN"],
+            redirect_uri=os.environ.get("UPSTOX_REDIRECT_URI"),
+        )
+
 
 class BaseTrader:
-    """Base class for paper and live trading engines."""
-    def __init__(self, config, strategy, symbol, dry_run=False):
+    def __init__(self, config: dict, strategy: str, symbol: str, dry_run: bool = False):
         self.config = config
-        self.api_config = config['api']
         self.strategy_name = strategy
         self.symbol = symbol
         self.dry_run = dry_run
-        
-        api_key = self.api_config['api_key']
-        # For production, use a secure vault. This is a placeholder.
-        api_secret = base64.b64decode(self.api_config['api_secret_base64_encoded']).decode('utf-8')
-        
-        self.kite = KiteConnect(api_key=api_key)
-        self.kite.set_access_token(self.api_config['access_token'])
-        
-        self.kws = KiteTicker(api_key, self.api_config['access_token'])
-        self.kws.on_ticks = self.on_ticks
-        self.kws.on_connect = self.on_connect
-        
-        logging.info(f"Trader initialized for {symbol} with strategy {strategy}. Dry run: {self.dry_run}")
-        
+
+        self.credentials = UpstoxCredentials.from_env()
+        self.adapter = UpstoxAdapter(
+            credentials=self.credentials,
+            base_url=config["api"]["upstox"]["base_url"],
+            dry_run=dry_run,
+        )
+        self.runner = StrategyRunner.from_config(config, strategy, symbol, adapter=self.adapter)
+        logging.info("Trader initialized for %s / %s (dry_run=%s)", symbol, strategy, dry_run)
+
     async def start(self):
-        logging.info("Starting trader...")
-        self.kws.connect(threaded=True)
-        # Keep the main thread alive
-        while True:
-            await asyncio.sleep(1)
-
-    def on_ticks(self, ws, ticks):
-        logging.debug(f"Ticks received: {ticks}")
-        # Strategy logic would be implemented here, processing ticks
-        # and making trade decisions.
-        # For this example, we just log the tick reception.
-
-    def on_connect(self, ws, response):
-        logging.info("WebSocket connected. Subscribing to instruments.")
-        # Example: Subscribe to NIFTY 50 index
-        # You need to get the instrument token first.
-        # instruments = self.kite.instruments("NFO")
-        # token = [inst['instrument_token'] for inst in instruments if inst['tradingsymbol'] == self.symbol][0]
-        token = 256265 # NIFTY 50 Index token (example)
-        ws.subscribe([token])
-        ws.set_mode(ws.MODE_FULL, [token])
-
-    def place_order(self, tradingsymbol, quantity, transaction_type, order_type, price=None):
-        """Places an order through the Kite API."""
+        logging.info("Connecting to Upstox feed...")
+        await self.adapter.connect()
         try:
-            if self.dry_run:
-                logging.info(f"[DRY RUN] Order: {transaction_type} {quantity} of {tradingsymbol} at {price or 'MARKET'}")
-                return "dry_run_order_id"
-
-            order_id = self.kite.place_order(
-                variety=self.kite.VARIETY_REGULAR,
-                exchange=self.config['symbols'][self.symbol]['exchange'],
-                tradingsymbol=tradingsymbol,
-                transaction_type=transaction_type,
-                quantity=quantity,
-                product=self.kite.PRODUCT_MIS,
-                order_type=order_type,
-                price=price,
-                validity=self.kite.VALIDITY_DAY
-            )
-            logging.info(f"Order placed successfully. Order ID: {order_id}")
-            return order_id
-        except Exception as e:
-            logging.error(f"Order placement failed: {e}")
-            return None
+            async for tick in self.adapter.stream_ticks(self.symbol):
+                self.runner.on_tick(tick)
+        except asyncio.CancelledError:
+            logging.info("Trader cancelled; disconnecting.")
+        finally:
+            await self.adapter.disconnect()
 
 
-class KitePaperTrader(BaseTrader):
-    """Paper trading engine using Kite Connect sandbox."""
-    def __init__(self, config, strategy, symbol, dry_run=True):
-        super().__init__(config, strategy, symbol, dry_run=True) # Paper trading is always a dry run
-        logging.info("Paper Trader initialized. All trades will be simulated.")
+class UpstoxPaperTrader(BaseTrader):
+    """Paper trading: reads the live Upstox tick stream but routes orders to
+    a local fill simulator (paper broker) — no real orders placed."""
 
-class KiteLiveTrader(BaseTrader):
-    """Live trading engine."""
-    def __init__(self, config, strategy, symbol, dry_run=False):
-        super().__init__(config, strategy, symbol, dry_run)
-        logging.info("Live Trader initialized.")
+    def __init__(self, config, strategy, symbol, dry_run: bool = True):
+        super().__init__(config, strategy, symbol, dry_run=True)
+        logging.info("Paper trader: all orders will be simulated locally.")
+
+
+class UpstoxLiveTrader(BaseTrader):
+    """Live trading: real orders routed via Upstox REST. dry_run=True still
+    logs orders without sending them."""
+
+    def __init__(self, config, strategy, symbol, dry_run: bool = False):
+        super().__init__(config, strategy, symbol, dry_run=dry_run)
+        logging.info("Live trader initialized (dry_run=%s).", dry_run)
