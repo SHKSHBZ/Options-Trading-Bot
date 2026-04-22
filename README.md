@@ -37,7 +37,10 @@ This repository contains a complete, CLI-based options trading platform tailored
 *   **Modular and Extensible Architecture**: Clean separation of concerns (data, strategy, execution, risk, visualization) makes the code easy to maintain and extend.[1]
 *   **High-Performance Backtesting**: Leverages the powerful `backtrader` engine for robust event-driven simulations and `numpy`/`pandas` for fast, vectorized analysis.
 *   **Indian Market Specifics**: Pre-configured for NSE indices like **NIFTY**, **BANKNIFTY**, and **FINNIFTY**, with correct lot sizes, expiry conventions, and brokerage simulation.
-*   **Advanced Strategy Support**: Comes with pre-built templates for common options strategies (Straddle, Iron Condor) and technical indicator-based models (RSI Momentum).
+*   **Vol-Arb Stack**: HAR-RV realized-volatility forecasting (Corsi 2009), ATM IV extraction, implied-realized spread signal, and a short-straddle strategy that enters only when IV trades at a configurable premium (default 15%) to the HAR-RV forecast. See `volatility/`.
+*   **Event-Risk Blackouts**: `events.BlackoutManager` reads an ISO-8601 IST economic calendar (RBI MPC / Union Budget / US FOMC) and blocks new entries + flattens open positions inside each event window. Wired into `RiskManager.pre_trade_check`.
+*   **Walk-Forward Optimization**: `optimization.WalkForwardOptimizer` runs rolling train/test splits with optional purge, grid-searches on train, records strict out-of-sample performance. Ships with Sharpe/Sortino/Calmar/Max-DD/Profit-Factor metrics.
+*   **Legacy Strategies**: Straddle, Iron Condor, RSI Momentum — retained as platform regression tests, not recommended as profit-generating strategies.
 *   **Integrated Risk Management**: Features built-in controls for Value-at-Risk (VaR), maximum drawdown limits, and position sizing to enforce trading discipline.
 *   **Interactive Visualizations**: Generates rich, interactive reports using `Plotly` for detailed performance analysis, including equity curves, drawdown charts, and key metrics.
 *   **Real-Time Connectivity**: Integrates with the **Upstox API** (`upstox-python-sdk`) for both paper trading (local fill simulator against the live tick stream) and live trade execution.

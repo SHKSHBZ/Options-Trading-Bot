@@ -10,7 +10,9 @@ import yaml
 from data_fetcher import load_historical_data
 from execution_engine import UpstoxLiveTrader, UpstoxPaperTrader
 from options_chain import SyntheticChainBuilder
-from strategy_engine import IronCondorStrategy, RSIMomentumStrategy, StraddleStrategy
+from strategy_engine import (
+    IronCondorStrategy, RSIMomentumStrategy, StraddleStrategy, VolArbStraddleStrategy,
+)
 from visualizations import generate_backtest_report
 
 
@@ -18,6 +20,7 @@ STRATEGY_MAP = {
     "straddle": StraddleStrategy,
     "iron_condor": IronCondorStrategy,
     "rsi_momentum": RSIMomentumStrategy,
+    "volarb_straddle": VolArbStraddleStrategy,
 }
 
 
@@ -59,13 +62,20 @@ def _build_cerebro(config, args):
         cerebro.adddata(feed, name=feed._name)
 
     StrategyClass = STRATEGY_MAP[args.strategy]
-    cerebro.addstrategy(
-        StrategyClass,
+    strategy_kwargs = dict(
         symbol_config=symbol_cfg,
         risk_config=config["risk"],
         chain=chain,
         slippage_percent=config["backtesting"].get("slippage_percent", 0.05),
     )
+    if StrategyClass is VolArbStraddleStrategy:
+        events_path = config.get("events", {}).get("calendar_path")
+        if events_path:
+            from events.blackout import BlackoutManager
+            from events.calendar import EconomicCalendar
+            calendar = EconomicCalendar.from_yaml(events_path)
+            strategy_kwargs["blackout_manager"] = BlackoutManager(calendar)
+    cerebro.addstrategy(StrategyClass, **strategy_kwargs)
 
     cerebro.addanalyzer(bt.analyzers.SharpeRatio, _name="sharpe_ratio")
     cerebro.addanalyzer(bt.analyzers.DrawDown, _name="drawdown")

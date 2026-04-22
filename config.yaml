@@ -48,6 +48,11 @@ risk:
   var_confidence_level: 0.95
   circuit_breaker_threshold_percent: 5.0
 
+events:
+  # Path to the YAML economic-event calendar consumed by the Blackout manager.
+  # Leave empty to disable event-blackout enforcement.
+  calendar_path: "config/events_2026.yaml"
+
 logging:
   level: "INFO"
   file: "trading_platform.log"

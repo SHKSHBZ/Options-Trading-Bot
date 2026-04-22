@@ -1,0 +1,113 @@
+# Economic event calendar for 2026.
+#
+# The BlackoutManager reads this file and refuses new entries (and flattens
+# open positions) inside any event's [scheduled_at - blackout_hours_before,
+# scheduled_at + blackout_hours_after] window.
+#
+# Fields per event:
+#   name                   human label
+#   scheduled_at           ISO 8601 with IST offset (+05:30)
+#   category               RBI | BUDGET | FED | CPI | NFP | OTHER
+#   severity               low | medium | high
+#   blackout_hours_before  default 24
+#   blackout_hours_after   default 0
+#
+# IMPORTANT: Dates and times below are placeholders. Verify each against the
+# official source before trading:
+#   RBI MPC   : https://www.rbi.org.in/
+#   Budget    : Ministry of Finance press releases
+#   Fed FOMC  : https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+events:
+  # -------- RBI MPC (bi-monthly) --------
+  - name: "RBI MPC February 2026"
+    scheduled_at: "2026-02-06T10:00:00+05:30"
+    category: RBI
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "RBI MPC April 2026"
+    scheduled_at: "2026-04-09T10:00:00+05:30"
+    category: RBI
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "RBI MPC June 2026"
+    scheduled_at: "2026-06-05T10:00:00+05:30"
+    category: RBI
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "RBI MPC August 2026"
+    scheduled_at: "2026-08-07T10:00:00+05:30"
+    category: RBI
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "RBI MPC October 2026"
+    scheduled_at: "2026-10-02T10:00:00+05:30"
+    category: RBI
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "RBI MPC December 2026"
+    scheduled_at: "2026-12-04T10:00:00+05:30"
+    category: RBI
+    severity: high
+    blackout_hours_before: 24
+
+  # -------- Union Budget --------
+  - name: "Union Budget 2026-27"
+    scheduled_at: "2026-02-01T11:00:00+05:30"
+    category: BUDGET
+    severity: high
+    blackout_hours_before: 48
+    blackout_hours_after: 24
+
+  # -------- US FOMC (typically 8/yr; US evening = IST next-morning) --------
+  - name: "Fed FOMC January 2026"
+    scheduled_at: "2026-01-29T00:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "Fed FOMC March 2026"
+    scheduled_at: "2026-03-19T23:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "Fed FOMC May 2026"
+    scheduled_at: "2026-05-01T00:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "Fed FOMC June 2026"
+    scheduled_at: "2026-06-18T23:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "Fed FOMC July 2026"
+    scheduled_at: "2026-07-30T23:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "Fed FOMC September 2026"
+    scheduled_at: "2026-09-17T23:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "Fed FOMC November 2026"
+    scheduled_at: "2026-11-05T00:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24
+
+  - name: "Fed FOMC December 2026"
+    scheduled_at: "2026-12-17T00:30:00+05:30"
+    category: FED
+    severity: high
+    blackout_hours_before: 24

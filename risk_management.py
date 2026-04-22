@@ -12,6 +12,8 @@ import logging
 from dataclasses import dataclass
 from typing import Iterable
 
+from datetime import datetime
+
 from portfolio import Portfolio
 
 
@@ -25,12 +27,14 @@ class TradeIntent:
     qty: int
     estimated_premium: float
     estimated_max_loss: float  # ₹ worst-case loss for this single order
+    as_of: datetime | None = None
 
 
 class RiskManager:
-    def __init__(self, config: dict, portfolio: Portfolio):
+    def __init__(self, config: dict, portfolio: Portfolio, blackout_manager=None):
         self.risk_config = config["risk"]
         self.portfolio = portfolio
+        self.blackout_manager = blackout_manager
         self._blocked_reason: str | None = None
         self._recent_underlying_returns: list[float] = []
 
@@ -47,6 +51,11 @@ class RiskManager:
     def pre_trade_check(self, intent: TradeIntent) -> tuple[bool, str]:
         if self._blocked_reason:
             return False, f"RISK_BLOCK (latched): {self._blocked_reason}"
+
+        if self.blackout_manager is not None and intent.as_of is not None:
+            in_blackout, reason = self.blackout_manager.is_blackout(intent.as_of)
+            if in_blackout:
+                return False, f"BLACKOUT: {reason}"
 
         dd = self.portfolio.drawdown()
         if dd > self.risk_config["max_portfolio_drawdown_percent"]:
